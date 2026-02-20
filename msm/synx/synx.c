@@ -560,26 +560,23 @@ int synx_native_signal_fence(struct synx_coredata *synx_obj,
 
 	spin_lock_irqsave(synx_obj->fence->lock, flags);
 	/* check the status again acquiring lock to avoid errors */
-	if (synx_util_get_object_status_locked(synx_obj) !=
-		SYNX_STATE_ACTIVE) {
-		spin_unlock_irqrestore(synx_obj->fence->lock, flags);
-		return -SYNX_ALREADY;
+	if (synx_util_get_object_status_locked(synx_obj)
+		== SYNX_STATE_ACTIVE) {
+		synx_obj->status = status;
+
+		if (status >= SYNX_DMA_FENCE_STATE_MAX)
+			status = SYNX_DMA_FENCE_STATE_MAX - 1;
+
+		/* set fence error to model {signal w/ error} */
+		if (status != SYNX_STATE_SIGNALED_SUCCESS)
+			dma_fence_set_error(synx_obj->fence, -status);
+
+		rc = dma_fence_signal_locked(synx_obj->fence);
+		if (rc)
+			dprintk(SYNX_ERR,
+				"signaling fence %pK failed=%d\n",
+				synx_obj->fence, rc);
 	}
-
-	synx_obj->status = status;
-
-	if (status >= SYNX_DMA_FENCE_STATE_MAX)
-		status = SYNX_DMA_FENCE_STATE_MAX - 1;
-
-	/* set fence error to model {signal w/ error} */
-	if (status != SYNX_STATE_SIGNALED_SUCCESS)
-		dma_fence_set_error(synx_obj->fence, -status);
-
-	rc = dma_fence_signal_locked(synx_obj->fence);
-	if (rc)
-		dprintk(SYNX_ERR,
-			"signaling fence %pK failed=%d\n",
-			synx_obj->fence, rc);
 	spin_unlock_irqrestore(synx_obj->fence->lock, flags);
 
 	return rc;
@@ -2268,13 +2265,13 @@ static struct synx_map_entry *synx_handle_conversion(
 	BUG_ON(synx_obj == NULL);
 
 	mutex_lock(&synx_obj->obj_lock);
-	synx_util_get_object(synx_obj);
 	if (synx_obj->global_idx != 0) {
 		*h_synx = synx_encode_handle(
 				synx_obj->global_idx, SYNX_CORE_APSS, true);
 
 		map_entry = synx_util_get_map_entry(*h_synx);
 		if (IS_ERR_OR_NULL(map_entry)) {
+			synx_util_get_object(synx_obj);
 			/* raced with release from last global client */
 			map_entry = synx_util_insert_to_map(synx_obj,
 						*h_synx, 0,
@@ -2284,9 +2281,11 @@ static struct synx_map_entry *synx_handle_conversion(
 				dprintk(SYNX_ERR,
 					"addition of %u to map failed=%d",
 					*h_synx, rc);
+				synx_util_put_object(synx_obj);
 			}
 		}
 	} else {
+		synx_util_get_object(synx_obj);
 		synx_obj->map_count++;
 
 		rc = synx_alloc_global_handle(h_synx, security_key);
@@ -2305,13 +2304,11 @@ static struct synx_map_entry *synx_handle_conversion(
 				dprintk(SYNX_ERR,
 					"insertion of %u to map failed=%d",
 					*h_synx, rc);
+				synx_util_put_object(synx_obj);
 			}
 		}
 	}
 	mutex_unlock(&synx_obj->obj_lock);
-
-	if (IS_ERR_OR_NULL(map_entry))
-		synx_util_put_object(synx_obj);
 
 	synx_util_release_map_entry(old_entry);
 	return map_entry;
@@ -2678,6 +2675,19 @@ retry:
 						map_entry->synx_obj,
 						params->new_h_synx, map_entry);
 
+				#if defined(CONFIG_EXTENSIBLE_GLCOREDATA)
+				if (params_v2 && map_entry->synx_obj &&
+						map_entry->synx_obj->security_key) {
+					/**
+					 * since a client who could access Synx driver is
+					 * trustworthy, return the existing security_key
+					 */
+					params_v2->security_key_lo =
+						map_entry->synx_obj->security_key & 0xFFFFFFFF;
+					params_v2->security_key_hi =
+						map_entry->synx_obj->security_key >> 32;
+				}
+				#endif
 				dprintk(SYNX_DBG, "mapped fence %pK to handle %u\n",
 					params->fence, *params->new_h_synx);
 				goto release;
@@ -2706,6 +2716,19 @@ retry:
 		if (synx_data) {
 			dprintk(SYNX_DBG, "mapped fence %pK to handle %u\n",
 				params->fence, *params->new_h_synx);
+			#if defined(CONFIG_EXTENSIBLE_GLCOREDATA)
+			if (params_v2 && synx_data->synx_obj &&
+					synx_data->synx_obj->security_key) {
+				/**
+				 * since a client who could access Synx driver is
+				 * trustworthy, return the existing security_key
+				 */
+				params_v2->security_key_lo =
+					synx_data->synx_obj->security_key & 0xFFFFFFFF;
+				params_v2->security_key_hi =
+					synx_data->synx_obj->security_key >> 32;
+			}
+			#endif
 			return SYNX_SUCCESS;
 		}
 
@@ -2723,6 +2746,19 @@ retry:
 			goto retry;
 		}
 
+		#if defined(CONFIG_EXTENSIBLE_GLCOREDATA)
+		if (params_v2 && map_entry->synx_obj &&
+				map_entry->synx_obj->security_key) {
+			/**
+			 * since a client who could access Synx driver is
+			 * trustworthy, return the existing security_key
+			 */
+			params_v2->security_key_lo =
+				map_entry->synx_obj->security_key & 0xFFFFFFFF;
+			params_v2->security_key_hi =
+				map_entry->synx_obj->security_key >> 32;
+		}
+		#endif
 		rc = synx_util_init_handle(client, map_entry->synx_obj,
 			params->new_h_synx, map_entry);
 
