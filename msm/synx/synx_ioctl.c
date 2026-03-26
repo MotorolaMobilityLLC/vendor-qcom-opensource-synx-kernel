@@ -6,9 +6,8 @@
 #include <linux/sync_file.h>
 #include "synx_api.h"
 #include "synx_ioctl.h"
-#include "synx_debugfs.h"
-#include "synx_private.h"
-#include "synx_util.h"
+#include "synx_internal.h"
+#include "synx_compat_debug.h"
 
 static int synx_create_sync_fd(struct dma_fence *fence)
 {
@@ -196,7 +195,7 @@ static int synx_handle_get(struct synx_private_ioctl_arg *k_ioctl,
 		params.type == SYNX_GET_STATUS_PARAMS ||
 		params.type == SYNX_GET_CLIENT_DATA) {
 		params.h_synx = get_info.synx_obj;
-	} else {
+	} else if (params.type != SYNX_GET_MAX_GLOBAL_FENCES) {
 		return -SYNX_INVALID;
 	}
 
@@ -610,7 +609,7 @@ static int synx_handle_merge(struct synx_private_ioctl_arg *k_ioctl,
 static int synx_handle_merge_n(struct synx_private_ioctl_arg *k_ioctl,
 	struct synx_session *session)
 {
-	u32 *h_synxs;
+	u32 *h_synxs = NULL;
 	int result = 0;
 	struct synx_merge_n_info merge_n_info;
 	struct synx_merge_n_params params = {0};
